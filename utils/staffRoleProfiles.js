@@ -1,5 +1,9 @@
 import { accessCatalog } from './accessCatalog.js';
 import { completeWorkflowAccess } from './accessWorkflowRules.js';
+import {
+  DEFAULT_ROLE_ACTION_PROFILES,
+  getCachedCommunicationForRoles,
+} from './whatsappRoleActions.js';
 
 export const STAFF_ROLE_CODES = {
   principle: 'lca-staff-principle', vice: 'lca-staff-vice-principle',
@@ -147,13 +151,25 @@ export function staffProfileRules() {
   ];
 }
 export function staffCommunication(context) {
+  if (context?.owner) return null;
+
+  // Prefer dynamically managed WhatsApp role actions (cached after seed/API use).
+  const fromDb = getCachedCommunicationForRoles(context);
+  if (fromDb) return fromDb;
+
+  // Fallback: profile-code defaults (same map used to seed WhatsAppRoleAction).
   const codes = staffProfileCodes(context);
   if (!codes.length) return null;
   const processes = new Set();
-  if (codes.includes(STAFF_ROLE_CODES.principle)) ['custom', 'student_admission', 'qualifier_welcome', 'fee_payment', 'fee_reminder', 'fee_overdue'].forEach((p) => processes.add(p));
-  if (codes.includes(STAFF_ROLE_CODES.vice)) processes.add('custom');
-  if (codes.includes(STAFF_ROLE_CODES.accounts)) ['fee_payment', 'fee_reminder', 'fee_overdue'].forEach((p) => processes.add(p));
-  if (codes.includes(STAFF_ROLE_CODES.desk)) ['student_admission', 'qualifier_welcome'].forEach((p) => processes.add(p));
-  const savedTemplatesOnly = !codes.some((code) => [STAFF_ROLE_CODES.principle, STAFF_ROLE_CODES.vice].includes(code));
+  let savedTemplatesOnly = true;
+  let matched = false;
+  for (const code of codes) {
+    const profile = DEFAULT_ROLE_ACTION_PROFILES[code];
+    if (!profile) continue;
+    matched = true;
+    profile.actions.forEach((p) => processes.add(p));
+    if (!profile.savedTemplatesOnly) savedTemplatesOnly = false;
+  }
+  if (!matched) return null;
   return { processes: [...processes], savedTemplatesOnly };
 }

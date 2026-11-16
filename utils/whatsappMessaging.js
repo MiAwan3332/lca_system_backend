@@ -36,22 +36,23 @@ export const resolveWhatsAppSenderFromReq = async (req) => {
 export const WHATSAPP_PROCESSES = [
   {
     key: "student_admission",
-    label: "Student Admission",
-    description: "Sent automatically when a new student is added.",
+    label: "Student Welcome",
+    description: "Sent automatically for new admission when a student is added.",
   },
   {
     key: "user_welcome",
-    label: "User Welcome",
-    description: "Sent automatically when a new staff/admin user is added.",
+    label: "Staff (default)",
+    description:
+      "Fallback welcome when a staff user has no role-specific template.",
   },
   {
     key: "panelist_welcome",
-    label: "Panelist Welcome",
+    label: "Panelist",
     description: "Sent automatically when a new panelist is added.",
   },
   {
     key: "qualifier_welcome",
-    label: "Qualifier Welcome",
+    label: "Qualifier",
     description:
       "Sent automatically when a new qualifier is added (includes payment details).",
   },
@@ -79,6 +80,312 @@ export const WHATSAPP_PROCESSES = [
 ];
 
 export const WHATSAPP_PROCESS_KEYS = WHATSAPP_PROCESSES.map((p) => p.key);
+
+/**
+ * Built-in people roles for Audience (roles only — no fee/action labels).
+ * Staff roles are loaded dynamically from the Role collection.
+ */
+export const WHATSAPP_PEOPLE_ROLES = [
+  {
+    key: "students",
+    label: "Students",
+    description: "Enrolled students",
+    kind: "people",
+  },
+  {
+    key: "qualifiers",
+    label: "Qualifiers",
+    description: "Interview / qualifier candidates",
+    kind: "people",
+  },
+  {
+    key: "panelists",
+    label: "Panelists",
+    description: "Interview panel members",
+    kind: "people",
+  },
+];
+
+/** @deprecated use listWhatsAppAudienceRoles — kept for older imports */
+export const WHATSAPP_AUDIENCES = WHATSAPP_PEOPLE_ROLES;
+
+export const WHATSAPP_PEOPLE_ROLE_KEYS = WHATSAPP_PEOPLE_ROLES.map((a) => a.key);
+export const WHATSAPP_AUDIENCE_KEYS = WHATSAPP_PEOPLE_ROLE_KEYS;
+
+/** Audience catalog = people roles + managed staff roles (no actions). */
+export const listWhatsAppAudienceRoles = async () => {
+  const Role = (await import("../models/roles.js")).default;
+  const staff = await Role.find({ managed: true, active: { $ne: false } })
+    .select("_id name code description")
+    .sort({ name: 1 })
+    .lean();
+  return [
+    ...WHATSAPP_PEOPLE_ROLES.map((r) => ({ ...r })),
+    ...staff.map((r) => ({
+      key: String(r._id),
+      label: r.name || r.code || String(r._id),
+      description: r.description || r.code || "Staff role",
+      kind: "staff",
+      code: r.code || null,
+    })),
+  ];
+};
+
+const isAudienceRoleKey = (key, roleCatalogKeys = null) => {
+  const value = String(key || "").trim();
+  if (!value) return false;
+  if (WHATSAPP_PEOPLE_ROLE_KEYS.includes(value)) return true;
+  if (/^[a-f\d]{24}$/i.test(value)) return true;
+  if (Array.isArray(roleCatalogKeys) && roleCatalogKeys.includes(value)) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * Template event actions — add / remove these on an audience template.
+ * (Separate from legacy process keys used by the auto-send pipeline.)
+ */
+export const WHATSAPP_EVENT_ACTIONS = [
+  {
+    key: "add",
+    label: "Add",
+    description: "When a person is added / admitted / created",
+  },
+  {
+    key: "remove",
+    label: "Remove",
+    description: "When a person is removed or deactivated",
+  },
+  {
+    key: "shift",
+    label: "Shift",
+    description: "When batch / shift / transfer changes",
+  },
+  {
+    key: "alert",
+    label: "Alert",
+    description: "General alert / announcement",
+  },
+  {
+    key: "pay_pending_fee",
+    label: "Pay pending fee",
+    description: "Reminder to clear pending dues",
+  },
+  {
+    key: "fee_payment",
+    label: "Fee payment",
+    description: "When a fee payment is recorded",
+  },
+  {
+    key: "overdue",
+    label: "Overdue",
+    description: "When an installment is past due",
+  },
+];
+
+export const WHATSAPP_EVENT_ACTION_KEYS = WHATSAPP_EVENT_ACTIONS.map((a) => a.key);
+
+const ROLE_PROCESS_PREFIX = "role:";
+
+export const roleProcessKey = (roleId) =>
+  `${ROLE_PROCESS_PREFIX}${String(roleId || "").trim()}`;
+
+export const parseRoleProcessId = (processKey) => {
+  const raw = String(processKey || "").trim();
+  if (!raw.startsWith(ROLE_PROCESS_PREFIX)) return null;
+  const id = raw.slice(ROLE_PROCESS_PREFIX.length);
+  return /^[a-f\d]{24}$/i.test(id) ? id : null;
+};
+
+/** Suggested audience roles for a legacy process key. */
+export const defaultAudiencesForAction = (processKey) => {
+  const roleId = parseRoleProcessId(processKey);
+  if (roleId) return [roleId];
+  switch (String(processKey || "").trim()) {
+    case "student_admission":
+      return ["students"];
+    case "qualifier_welcome":
+      return ["qualifiers"];
+    case "panelist_welcome":
+      return ["panelists"];
+    case "user_welcome":
+      return [];
+    case "fee_payment":
+    case "fee_reminder":
+    case "fee_overdue":
+      return ["students"];
+    default:
+      return ["students"];
+  }
+};
+
+/** Suggested event action keys for a legacy process key. */
+export const defaultActionsForProcess = (processKey) => {
+  switch (String(processKey || "").trim()) {
+    case "student_admission":
+    case "qualifier_welcome":
+    case "panelist_welcome":
+    case "user_welcome":
+      return ["add"];
+    case "fee_payment":
+      return ["fee_payment"];
+    case "fee_reminder":
+      return ["pay_pending_fee"];
+    case "fee_overdue":
+      return ["overdue", "alert"];
+    default:
+      return ["alert"];
+  }
+};
+
+const defaultDataForAction = (actionKey) => {
+  const common = ["{{name}}", "{{phone}}", "{{academy_name}}"];
+  switch (String(actionKey || "").trim()) {
+    case "add":
+      return [...common, "{{batch}}", "{{roll_number}}", "{{password}}"];
+    case "pay_pending_fee":
+    case "fee_payment":
+    case "overdue":
+      return [
+        ...common,
+        "{{total_fee}}",
+        "{{paid_fee}}",
+        "{{pending_fee}}",
+        "{{due_date}}",
+      ];
+    case "shift":
+      return [...common, "{{batch}}", "{{class_time}}"];
+    default:
+      return common;
+  }
+};
+
+/** Default action bindings for a legacy process. */
+export const defaultActionBindingsForProcess = (processKey) => {
+  const audiences = defaultAudiencesForAction(processKey);
+  const role = audiences[0] || "students";
+  return defaultActionsForProcess(processKey).map((action) => ({
+    action,
+    role,
+    data: defaultDataForAction(action),
+  }));
+};
+
+export const normalizeAudiences = (value, processKey, roleCatalogKeys = null) => {
+  const raw = Array.isArray(value) ? value : value ? [value] : [];
+  const cleaned = [
+    ...new Set(
+      raw
+        .map((v) => String(v || "").trim())
+        .filter((v) => isAudienceRoleKey(v, roleCatalogKeys))
+    ),
+  ];
+  if (cleaned.length) return cleaned;
+  return defaultAudiencesForAction(processKey);
+};
+
+export const normalizeEventActions = (value, processKey) => {
+  const raw = Array.isArray(value) ? value : value ? [value] : [];
+  const cleaned = [
+    ...new Set(
+      raw
+        .map((v) => String(v || "").trim())
+        .filter((v) => WHATSAPP_EVENT_ACTION_KEYS.includes(v))
+    ),
+  ];
+  if (cleaned.length) return cleaned;
+  return defaultActionsForProcess(processKey);
+};
+
+/** Normalize action bindings: action + role + data tags. */
+export const normalizeActionBindings = (
+  value,
+  { processKey, audiences, roleCatalogKeys = null } = {}
+) => {
+  const fallbackRole =
+    (Array.isArray(audiences) && audiences[0]) ||
+    defaultAudiencesForAction(processKey)[0] ||
+    "students";
+
+  const raw = Array.isArray(value) ? value : [];
+  const tagSet = new Set(
+    (WHATSAPP_TEMPLATE_TAGS || []).map((t) => t.tag)
+  );
+
+  const cleaned = [];
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const action = String(row.action || "").trim();
+    if (!WHATSAPP_EVENT_ACTION_KEYS.includes(action)) continue;
+    const role = String(row.role || fallbackRole).trim();
+    if (!isAudienceRoleKey(role, roleCatalogKeys)) continue;
+    const data = [
+      ...new Set(
+        (Array.isArray(row.data) ? row.data : [])
+          .map((d) => String(d || "").trim())
+          .filter((d) => tagSet.has(d) || /^\{\{[a-z0-9_]+\}\}$/i.test(d))
+      ),
+    ];
+    cleaned.push({
+      action,
+      role,
+      data: data.length ? data : defaultDataForAction(action),
+    });
+  }
+
+  if (cleaned.length) return cleaned;
+  return defaultActionBindingsForProcess(processKey).map((b) => ({
+    ...b,
+    role: isAudienceRoleKey(b.role, roleCatalogKeys) ? b.role : fallbackRole,
+  }));
+};
+
+/**
+ * Map audience roles + action bindings → auto-send process key.
+ */
+export const deriveProcessFromAudienceActions = (audiences, actionsOrBindings) => {
+  const audience = Array.isArray(audiences) ? audiences[0] : audiences;
+  const list = Array.isArray(actionsOrBindings) ? actionsOrBindings : [];
+  const actionKeys = list.map((item) =>
+    typeof item === "string" ? item : item?.action
+  );
+  const has = (key) => actionKeys.includes(key);
+
+  if (has("add")) {
+    if (audience === "students") return "student_admission";
+    if (audience === "qualifiers") return "qualifier_welcome";
+    if (audience === "panelists") return "panelist_welcome";
+    if (audience && /^[a-f\d]{24}$/i.test(String(audience))) {
+      return roleProcessKey(audience);
+    }
+  }
+  if (has("fee_payment")) return "fee_payment";
+  if (has("pay_pending_fee")) return "fee_reminder";
+  if (has("overdue")) return "fee_overdue";
+  return "custom";
+};
+
+/** Event-action catalog for Templates UI. */
+export const listWhatsAppActions = () =>
+  WHATSAPP_EVENT_ACTIONS.map((a) => ({ ...a }));
+
+/** Legacy process catalog (auto-send keys). */
+export const listWhatsAppProcesses = () =>
+  WHATSAPP_PROCESSES.map((p) => ({ ...p }));
+
+/** @deprecated alias */
+export const listWhatsAppRoleProcesses = async () => listWhatsAppProcesses();
+
+export const isAllowedWhatsAppProcess = async (processKey) => {
+  const key = String(processKey || "").trim();
+  if (!key) return false;
+  if (WHATSAPP_PROCESS_KEYS.includes(key)) return true;
+  const roleId = parseRoleProcessId(key);
+  if (!roleId) return false;
+  const Role = (await import("../models/roles.js")).default;
+  return Boolean(await Role.exists({ _id: roleId, managed: true }));
+};
 
 /** Tags available in LCA WhatsApp message templates. */
 export const WHATSAPP_TEMPLATE_TAGS = [
@@ -578,7 +885,7 @@ const DEFAULT_TEMPLATES = [
     key: STUDENT_WELCOME_TEMPLATE_KEY,
     name: "Student Welcome",
     process: "student_admission",
-    description: "Sent automatically when a new student is added.",
+    description: "Sent automatically for new admission when a student is added.",
     body: DEFAULT_STUDENT_WELCOME_BODY,
   },
   {
@@ -626,9 +933,23 @@ const DEFAULT_TEMPLATES = [
       "WhatsApp alert for students whose installment due date has passed (matches Overdue notifications).",
     body: DEFAULT_FEE_OVERDUE_BODY,
   },
-];
+].map((def) => {
+  const bindings = defaultActionBindingsForProcess(def.process);
+  return {
+    ...def,
+    audiences: defaultAudiencesForAction(def.process),
+    actions: bindings.map((b) => b.action),
+    action_bindings: bindings,
+  };
+});
 
 export const ensureDefaultWhatsAppTemplates = async () => {
+  try {
+    const { warmWhatsAppRoleActionCache } = await import("./whatsappRoleActions.js");
+    await warmWhatsAppRoleActionCache();
+  } catch {
+    // continue with profile-code fallbacks
+  }
   const results = [];
   const allowed = staffCommunication(accessContext.getStore());
   for (const def of DEFAULT_TEMPLATES) {
@@ -639,9 +960,33 @@ export const ensureDefaultWhatsAppTemplates = async () => {
         ...def,
         is_active: true,
       });
-    } else if (existing.process !== def.process) {
-      existing.process = def.process;
-      await existing.save();
+    } else {
+      let dirty = false;
+      if (existing.process !== def.process) {
+        existing.process = def.process;
+        dirty = true;
+      }
+      if (!Array.isArray(existing.audiences) || !existing.audiences.length) {
+        existing.audiences =
+          def.audiences || defaultAudiencesForAction(def.process);
+        dirty = true;
+      }
+      if (
+        !Array.isArray(existing.action_bindings) ||
+        !existing.action_bindings.length
+      ) {
+        existing.action_bindings =
+          def.action_bindings || defaultActionBindingsForProcess(def.process);
+        existing.actions = existing.action_bindings.map((b) => b.action);
+        dirty = true;
+      } else if (
+        !Array.isArray(existing.actions) ||
+        !existing.actions.length
+      ) {
+        existing.actions = existing.action_bindings.map((b) => b.action);
+        dirty = true;
+      }
+      if (dirty) await existing.save();
     }
     results.push(existing);
   }
@@ -958,8 +1303,58 @@ export const sendUserWelcomeWhatsApp = async ({
   created_by_name = "",
 } = {}) => {
   const vars = buildUserTemplateVars({ user, password });
+  const processCandidates = [];
+
+  try {
+    const AccessAssignment = (await import("../models/accessAssignment.js"))
+      .default;
+    const roleIds = await AccessAssignment.distinct("role", {
+      user: user?._id,
+      revokedAt: null,
+      $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+    });
+    for (const roleId of roleIds || []) {
+      processCandidates.push(roleProcessKey(roleId));
+    }
+  } catch {
+    // Access assignments may be unavailable; fall back below.
+  }
+
+  if (user?.accessOnboardingRole) {
+    processCandidates.push(roleProcessKey(user.accessOnboardingRole));
+  }
+
+  const roleName = String(user?.role || "").trim();
+  if (roleName) {
+    try {
+      const Role = (await import("../models/roles.js")).default;
+      const matched = await Role.findOne({
+        managed: true,
+        active: true,
+        name: new RegExp(`^${roleName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+      })
+        .select("_id")
+        .lean();
+      if (matched?._id) processCandidates.push(roleProcessKey(matched._id));
+    } catch {
+      // ignore
+    }
+  }
+
+  processCandidates.push("user_welcome");
+
+  const uniqueCandidates = [...new Set(processCandidates.filter(Boolean))];
+  let processKey = "user_welcome";
+  for (const candidate of uniqueCandidates) {
+    const active = await getActiveTemplateForProcess(candidate);
+    if (active?.body) {
+      processKey = candidate;
+      break;
+    }
+  }
+
   return sendWhatsAppForProcess({
-    process: "user_welcome",
+    process: processKey,
     immediate,
     background,
     historyId,
@@ -1066,6 +1461,9 @@ export const sendFeePaymentWhatsApp = async ({
 
 export default {
   WHATSAPP_PROCESSES,
+  WHATSAPP_AUDIENCES,
+  WHATSAPP_PEOPLE_ROLES,
+  WHATSAPP_EVENT_ACTIONS,
   WHATSAPP_TEMPLATE_TAGS,
   STUDENT_WELCOME_TEMPLATE_KEY,
   USER_WELCOME_TEMPLATE_KEY,
@@ -1074,6 +1472,19 @@ export default {
   FEE_PAYMENT_TEMPLATE_KEY,
   FEE_REMINDER_TEMPLATE_KEY,
   FEE_OVERDUE_TEMPLATE_KEY,
+  listWhatsAppActions,
+  listWhatsAppProcesses,
+  listWhatsAppRoleProcesses,
+  listWhatsAppAudienceRoles,
+  defaultAudiencesForAction,
+  defaultActionsForProcess,
+  defaultActionBindingsForProcess,
+  normalizeAudiences,
+  normalizeEventActions,
+  normalizeActionBindings,
+  deriveProcessFromAudienceActions,
+  isAllowedWhatsAppProcess,
+  roleProcessKey,
   ensureDefaultWhatsAppTemplates,
   getActiveTemplateForProcess,
   renderWhatsAppTemplate,

@@ -1,16 +1,20 @@
 import mongoose from "mongoose";
 
 /**
- * process values:
- * - student_admission: when a student is added
- * - user_welcome: when a staff/admin user is added
- * - panelist_welcome: when a panelist is added
- * - qualifier_welcome: when a qualifier is added
- * - fee_payment: when a fee payment is recorded
- * - fee_reminder: pending fee reminders (manual / future automation)
- * - fee_overdue: overdue installment reminders (past due date, still pending)
- * - custom: not auto-sent by the system
+ * audiences        = roles this template is for (role ids / people roles)
+ * action_bindings  = [{ action, role, data[] }] — which action, for which role, with which data
+ * actions          = denormalized action keys from bindings
+ * process          = auto-send key (kept for send pipeline)
  */
+const actionBindingSchema = new mongoose.Schema(
+  {
+    action: { type: String, required: true, trim: true },
+    role: { type: String, required: true, trim: true },
+    data: { type: [String], default: [] },
+  },
+  { _id: false }
+);
+
 const whatsappTemplateSchema = mongoose.Schema(
   {
     key: {
@@ -33,23 +37,26 @@ const whatsappTemplateSchema = mongoose.Schema(
     process: {
       type: String,
       required: true,
-      enum: [
-        "student_admission",
-        "user_welcome",
-        "panelist_welcome",
-        "qualifier_welcome",
-        "fee_payment",
-        "fee_reminder",
-        "fee_overdue",
-        "custom",
-      ],
       default: "custom",
+      trim: true,
       index: true,
+    },
+    audiences: {
+      type: [String],
+      default: [],
+    },
+    actions: {
+      type: [String],
+      default: [],
+    },
+    action_bindings: {
+      type: [actionBindingSchema],
+      default: [],
     },
     body: {
       type: String,
       required: true,
-      trim: true, 
+      trim: true,
     },
     is_active: {
       type: Boolean,

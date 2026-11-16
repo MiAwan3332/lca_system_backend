@@ -663,6 +663,7 @@ const isOnlinePaymentMethodExpr = {
 
 const emptyBatchFinanceTotals = () => ({
   active_students: 0,
+  batch_fee: 0,
   total_fee_created: 0,
   discount: 0,
   received: 0,
@@ -674,7 +675,8 @@ const emptyBatchFinanceTotals = () => ({
 
 /**
  * Batch-wise fee summary for active batches only:
- * active students, fee created, discount, received (cash + online), refund, pending.
+ * active students, batch fee (gross), total fee created (= batch fee − discount),
+ * discount, received (cash + online), refund, pending.
  */
 export const getBatchFinanceStats = async (req, res) => {
   try {
@@ -743,6 +745,7 @@ export const getBatchFinanceStats = async (req, res) => {
         batch_id: String(batch._id),
         batch_name: batch.name || "Untitled batch",
         active_students: studentCountByBatch.get(String(batch._id)) || 0,
+        batch_fee: 0,
         total_fee_created: 0,
         discount: 0,
         received: 0,
@@ -863,8 +866,9 @@ export const getBatchFinanceStats = async (req, res) => {
     }
 
     const batches = Array.from(byBatch.values()).map((bucket) => {
-      const total_fee_created = Math.round(bucket.created);
+      const batch_fee = Math.round(bucket.created);
       const discount = Math.round(bucket.discounted);
+      const total_fee_created = Math.max(batch_fee - discount, 0);
       const refund = Math.round(bucket.refunded);
       const cash = Math.max(
         Math.round(bucket.paid_cash - bucket.refunded_cash),
@@ -883,6 +887,7 @@ export const getBatchFinanceStats = async (req, res) => {
         batch_id: bucket.batch_id,
         batch_name: bucket.batch_name,
         active_students: bucket.active_students || 0,
+        batch_fee,
         total_fee_created,
         discount,
         received,
@@ -896,6 +901,7 @@ export const getBatchFinanceStats = async (req, res) => {
     const totals = batches.reduce(
       (acc, row) => {
         acc.active_students += row.active_students;
+        acc.batch_fee += row.batch_fee;
         acc.total_fee_created += row.total_fee_created;
         acc.discount += row.discount;
         acc.received += row.received;

@@ -120,6 +120,12 @@ router.get('/account-categories', run(async (req, res) => {
   res.json(await page(Role, { managed: { $ne: true }, name: { $not: /secrate|super.?admin/i } }, req, '_id name'));
 }));
 router.get('/me', run(async (req, res) => {
+  try {
+    const { warmWhatsAppRoleActionCache } = await import('../utils/whatsappRoleActions.js');
+    await warmWhatsAppRoleActionCache();
+  } catch {
+    // Cache warm is best-effort; staffCommunication falls back to defaults.
+  }
   res.set('Cache-Control', 'no-store').json({ userId: req.access.userId, managed: req.access.enforced, owner: req.access.owner,
     accountType: req.access.accountType, panelistId:req.access.panelistId, panelistActive:req.access.panelistActive, roles: req.access.roles, grants: req.access.grants, communication: staffCommunication(req.access),
     routes: accessCatalog.routes.filter((route) => !route.public && !route.blocked && permissionGrants(req.access, route.permission).length)

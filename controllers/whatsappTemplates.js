@@ -1,8 +1,13 @@
 import WhatsAppTemplate from "../models/whatsappTemplate.js";
 import {
   WHATSAPP_TEMPLATE_TAGS,
-  WHATSAPP_PROCESSES,
-  WHATSAPP_PROCESS_KEYS,
+  listWhatsAppActions,
+  listWhatsAppProcesses,
+  listWhatsAppAudienceRoles,
+  isAllowedWhatsAppProcess,
+  normalizeAudiences,
+  normalizeActionBindings,
+  deriveProcessFromAudienceActions,
   ensureDefaultWhatsAppTemplates,
   renderWhatsAppTemplate,
   buildStudentTemplateVars,
@@ -12,6 +17,22 @@ import {
   sendWhatsAppText,
   slugifyTemplateKey,
 } from "../utils/whatsappMessaging.js";
+
+const catalogPayload = async () => {
+  const audiences = await listWhatsAppAudienceRoles();
+  return {
+    processes: listWhatsAppProcesses(),
+    actions: listWhatsAppActions(),
+    audiences,
+    roles: audiences,
+    data_fields: WHATSAPP_TEMPLATE_TAGS,
+  };
+};
+
+const assertProcess = async (process) => {
+  if (await isAllowedWhatsAppProcess(process)) return null;
+  return "Invalid action. Choose an action from the list.";
+};
 
 const getRequestUserId = (req) =>
   req.user?.user?.id || req.user?.user?._id || req.user?.id || null;
@@ -93,7 +114,7 @@ export const listWhatsAppTemplateTags = async (_req, res) => {
   try {
     res.status(200).json({
       tags: WHATSAPP_TEMPLATE_TAGS,
-      processes: WHATSAPP_PROCESSES,
+      ...(await catalogPayload()),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -111,7 +132,7 @@ export const listWhatsAppTemplates = async (_req, res) => {
     res.status(200).json({
       templates,
       tags: WHATSAPP_TEMPLATE_TAGS,
-      processes: WHATSAPP_PROCESSES,
+      ...(await catalogPayload()),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -129,7 +150,7 @@ export const getWhatsAppTemplate = async (req, res) => {
     res.status(200).json({
       template,
       tags: WHATSAPP_TEMPLATE_TAGS,
-      processes: WHATSAPP_PROCESSES,
+      ...(await catalogPayload()),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -145,11 +166,25 @@ export const createWhatsAppTemplate = async (req, res) => {
       return res.status(400).json({ message: "Template name is required" });
     }
 
-    const process = String(body.process || "custom").trim();
-    if (!WHATSAPP_PROCESS_KEYS.includes(process)) {
-      return res.status(400).json({
-        message: `Invalid process. Use one of: ${WHATSAPP_PROCESS_KEYS.join(", ")}`,
-      });
+    const roleCatalog = await listWhatsAppAudienceRoles();
+    const roleKeys = roleCatalog.map((r) => r.key);
+    const audiences = normalizeAudiences(
+      body.audiences ?? body.audience,
+      body.process,
+      roleKeys
+    );
+    const action_bindings = normalizeActionBindings(
+      body.action_bindings ?? body.actions,
+      { processKey: body.process, audiences, roleCatalogKeys: roleKeys }
+    );
+    const actions = action_bindings.map((b) => b.action);
+    const process =
+      body.process != null && String(body.process).trim()
+        ? String(body.process).trim()
+        : deriveProcessFromAudienceActions(audiences, action_bindings);
+    const processError = await assertProcess(process);
+    if (processError) {
+      return res.status(400).json({ message: processError });
     }
 
     const messageBody = String(
@@ -180,6 +215,9 @@ export const createWhatsAppTemplate = async (req, res) => {
       name,
       description: String(body.description || "").trim(),
       process,
+      audiences,
+      actions,
+      action_bindings,
       body: messageBody,
       is_active: isActive,
       updated_by: getRequestUserId(req) || undefined,
@@ -189,7 +227,7 @@ export const createWhatsAppTemplate = async (req, res) => {
       message: "Template created",
       template,
       tags: WHATSAPP_TEMPLATE_TAGS,
-      processes: WHATSAPP_PROCESSES,
+      ...(await catalogPayload()),
     });
   } catch (error) {
     if (error.code === 11000) {
@@ -218,15 +256,86 @@ export const updateWhatsAppTemplate = async (req, res) => {
     if (body.description != null) {
       template.description = String(body.description).trim();
     }
-    if (body.process != null) {
-      const process = String(body.process).trim();
-      if (!WHATSAPP_PROCESS_KEYS.includes(process)) {
-        return res.status(400).json({
-          message: `Invalid process. Use one of: ${WHATSAPP_PROCESS_KEYS.join(", ")}`,
+    const roleCatalog = await listWhatsAppAudienceRoles();
+    const roleKeys = roleCatalog.map((r) => r.key);
+
+    if (body.audiences != null || body.audience != null) {
+      template.audiences = normalizeAudiences(
+        body.audiences ?? body.audience,
+        template.process,
+        roleKeys
+      );
+    }
+
+    if (body.action_bindings != null || body.actions != null) {
+      const rawBindings = Array.isArray(body.action_bindings)
+        ? body.action_bindings
+        : Array.isArray(body.actions) &&
+          body.actions.some((a) => a && typeof a === "object")
+          ? body.actions
+          : null;
+      if (rawBindings) {
+        template.action_bindings = normalizeActionBindings(rawBindings, {
+          processKey: template.process,
+          audiences: template.audiences,
+          roleCatalogKeys: roleKeys,
         });
+        template.actions = template.action_bindings.map((b) => b.action);
+      } else if (Array.isArray(body.actions)) {
+        template.action_bindings = normalizeActionBindings(
+          body.actions.map((action) => ({
+            action,
+            role: template.audiences?.[0] || "students",
+            data: [],
+          })),
+          {
+            processKey: template.process,
+            audiences: template.audiences,
+            roleCatalogKeys: roleKeys,
+          }
+        );
+        template.actions = template.action_bindings.map((b) => b.action);
+      }
+    } else if (
+      !Array.isArray(template.action_bindings) ||
+      !template.action_bindings.length
+    ) {
+      template.action_bindings = normalizeActionBindings([], {
+        processKey: template.process,
+        audiences: template.audiences,
+        roleCatalogKeys: roleKeys,
+      });
+      template.actions = template.action_bindings.map((b) => b.action);
+    }
+
+    // Audience + bindings drive the auto-send process unless process is forced.
+    if (body.process != null && String(body.process).trim()) {
+      const process = String(body.process).trim();
+      const processError = await assertProcess(process);
+      if (processError) {
+        return res.status(400).json({ message: processError });
       }
       template.process = process;
+    } else if (
+      body.audiences != null ||
+      body.audience != null ||
+      body.action_bindings != null ||
+      body.actions != null
+    ) {
+      template.process = deriveProcessFromAudienceActions(
+        template.audiences,
+        template.action_bindings
+      );
     }
+
+    if (!Array.isArray(template.audiences) || !template.audiences.length) {
+      template.audiences = normalizeAudiences(
+        [],
+        template.process,
+        roleKeys
+      );
+    }
+
     if (body.body != null) {
       const messageBody = String(body.body).trim();
       if (!messageBody) {
@@ -259,7 +368,7 @@ export const updateWhatsAppTemplate = async (req, res) => {
       message: "Template updated",
       template: saved,
       tags: WHATSAPP_TEMPLATE_TAGS,
-      processes: WHATSAPP_PROCESSES,
+      ...(await catalogPayload()),
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
